@@ -12,6 +12,64 @@ const hasBraces = v => {
 };
 
 /**
+ * Returns true when `pattern` contains a brace range that uses `..`
+ * (e.g. `{0..1}` or `{a..z}`). Picomatch mishandles these when a
+ * literal `.` appears before the brace, so micromatch pre-expands them
+ * via the braces module (same approach as `.parse()`).
+ */
+
+const hasDotRangeBraces = pattern => {
+  let depth = 0;
+
+  for (let i = 0; i < pattern.length; i++) {
+    const char = pattern[i];
+    if (char === '{') {
+      depth++;
+      continue;
+    }
+    if (char === '}') {
+      depth--;
+      continue;
+    }
+    if (depth > 0 && char === '.' && pattern[i + 1] === '.') {
+      return true;
+    }
+  }
+
+  return false;
+};
+
+/**
+ * Pre-expand brace ranges that use `..` so picomatch receives patterns
+ * it can compile correctly. Comma-lists like `{0,1}` are left alone.
+ * Non-string / empty inputs are returned unchanged so picomatch can throw.
+ */
+
+const expandDotRangePatterns = (patterns, options) => {
+  if (patterns == null || (options && options.nobrace === true)) {
+    return patterns;
+  }
+
+  const isArray = Array.isArray(patterns);
+  const list = isArray ? patterns : [patterns];
+  let changed = false;
+  const result = [];
+
+  for (const pattern of list) {
+    if (typeof pattern === 'string' && hasDotRangeBraces(pattern)) {
+      changed = true;
+      result.push(...braces(pattern, options));
+    } else {
+      result.push(pattern);
+    }
+  }
+
+  if (!changed) return patterns;
+  if (!isArray && result.length === 1) return result[0];
+  return result;
+};
+
+/**
  * Returns an array of strings that match one or more glob patterns.
  *
  * ```js
@@ -30,7 +88,7 @@ const hasBraces = v => {
  */
 
 const micromatch = (list, patterns, options) => {
-  patterns = [].concat(patterns);
+  patterns = [].concat(expandDotRangePatterns(patterns, options));
   list = [].concat(list);
 
   let omit = new Set();
@@ -106,7 +164,13 @@ micromatch.match = micromatch;
  * @api public
  */
 
-micromatch.matcher = (pattern, options) => picomatch(pattern, options);
+micromatch.matcher = (pattern, options) => {
+  const expanded = expandDotRangePatterns(pattern, options);
+  if (Array.isArray(expanded) && expanded.length === 1) {
+    return picomatch(expanded[0], options);
+  }
+  return picomatch(expanded, options);
+};
 
 /**
  * Returns true if **any** of the given glob `patterns` match the specified `string`.
@@ -125,7 +189,13 @@ micromatch.matcher = (pattern, options) => picomatch(pattern, options);
  * @api public
  */
 
-micromatch.isMatch = (str, patterns, options) => picomatch(patterns, options)(str);
+micromatch.isMatch = (str, patterns, options) => {
+  const expanded = expandDotRangePatterns(patterns, options);
+  if (Array.isArray(expanded) && expanded.length === 1) {
+    return picomatch(expanded[0], options)(str);
+  }
+  return picomatch(expanded, options)(str);
+};
 
 /**
  * Backwards compatibility
@@ -264,7 +334,7 @@ micromatch.matchKeys = (obj, patterns, options) => {
 micromatch.some = (list, patterns, options) => {
   let items = [].concat(list);
 
-  for (let pattern of [].concat(patterns)) {
+  for (let pattern of [].concat(expandDotRangePatterns(patterns, options))) {
     let isMatch = picomatch(String(pattern), options);
     if (items.some(item => isMatch(item))) {
       return true;
@@ -300,7 +370,7 @@ micromatch.some = (list, patterns, options) => {
 micromatch.every = (list, patterns, options) => {
   let items = [].concat(list);
 
-  for (let pattern of [].concat(patterns)) {
+  for (let pattern of [].concat(expandDotRangePatterns(patterns, options))) {
     let isMatch = picomatch(String(pattern), options);
     if (!items.every(item => isMatch(item))) {
       return false;
@@ -341,7 +411,7 @@ micromatch.all = (str, patterns, options) => {
     throw new TypeError(`Expected a string: "${util.inspect(str)}"`);
   }
 
-  return [].concat(patterns).every(p => picomatch(p, options)(str));
+  return [].concat(expandDotRangePatterns(patterns, options)).every(p => picomatch(p, options)(str));
 };
 
 /**
@@ -365,7 +435,9 @@ micromatch.all = (str, patterns, options) => {
 
 micromatch.capture = (glob, input, options) => {
   let posix = utils.isWindows(options);
-  let regex = picomatch.makeRe(String(glob), { ...options, capture: true });
+  let expanded = expandDotRangePatterns(glob, options);
+  let pattern = Array.isArray(expanded) ? expanded[0] : expanded;
+  let regex = picomatch.makeRe(String(pattern), { ...options, capture: true });
   let match = regex.exec(posix ? utils.toPosixSlashes(input) : input);
 
   if (match) {
@@ -389,7 +461,21 @@ micromatch.capture = (glob, input, options) => {
  * @api public
  */
 
-micromatch.makeRe = (...args) => picomatch.makeRe(...args);
+micromatch.makeRe = (pattern, options) => {
+  const expanded = expandDotRangePatterns(pattern, options);
+  if (!Array.isArray(expanded)) {
+    return picomatch.makeRe(expanded, options);
+  }
+  if (expanded.length === 1) {
+    return picomatch.makeRe(expanded[0], options);
+  }
+
+  const regexes = expanded.map(p => picomatch.makeRe(p, options));
+  const source = regexes
+    .map(re => re.source.replace(/^\^/, '').replace(/\$$/, ''))
+    .join('|');
+  return new RegExp(`^(?:${source})$`, regexes[0].flags);
+};
 
 /**
  * Scan a glob pattern to separate the pattern into segments. Used

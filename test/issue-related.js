@@ -69,4 +69,25 @@ describe('issue-related tests', () => {
     assert(mm.isMatch('a/foo.js', '**/foo.js', { dot: true }));
     assert(mm.isMatch('foo.js', '**/foo.js', { dot: true }));
   });
+
+  // https://github.com/micromatch/micromatch/issues/212
+  it('micromatch issue#212 - brace ranges with dots in the pattern', () => {
+    assert(mm.isMatch('a.b', 'a.b'));
+    assert(mm.isMatch('a.000', 'a.000'));
+    assert(mm.isMatch('a.000', 'a.00{0,1}'));
+    assert(mm.isMatch('a.000', 'a.00{0..1}'));
+    assert(mm.isMatch('a.001', 'a.00{0..1}'));
+    assert(!mm.isMatch('a.002', 'a.00{0..1}'));
+    assert(mm.isMatch('a000', 'a00{0..1}'));
+
+    assert(mm.isMatch('x.a', 'x.{a..c}'));
+    assert(mm.isMatch('x.b', 'x.{a..c}'));
+    assert(!mm.isMatch('x.d', 'x.{a..c}'));
+    assert(mm.isMatch('file.2.js', 'file.{1..3}.js'));
+    assert(!mm.isMatch('file.4.js', 'file.{1..3}.js'));
+
+    assert.deepEqual(mm(['a.000', 'a.001', 'a.002'], 'a.00{0..1}'), ['a.000', 'a.001']);
+    assert(mm.makeRe('a.00{0..1}').test('a.000'));
+    assert(!mm.isMatch('a.000', 'a.00{0..1}', { nobrace: true }));
+  });
 });
